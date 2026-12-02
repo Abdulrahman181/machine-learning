@@ -1,13 +1,13 @@
 # AI-Powered Financial Fraud Detection System
 
-Leakage-aware PaySim fraud-detection reference pipeline. The repository contains a reproducible Python workflow and a cleaned notebook; it does **not** contain the PaySim data or trained model artifacts.
+Enterprise-style, leakage-aware PaySim fraud-scoring reference pipeline. The system validates real data, builds prior-only temporal features, trains a cost-sensitive ensemble, preserves artifact lineage, exposes an optional scoring API, and reports drift without silently repairing or inventing records. It does **not** contain PaySim data, trained models, customer data, credentials, or fabricated performance results.
 
 ## Data and responsible use
 
 - **Dataset:** [PaySim1 on Kaggle](https://www.kaggle.com/datasets/ealaxi/paysim1) (the repository stores only the source URL in `Data.txt`).
 - Download the CSV under the dataset terms and place it at `data/PS_20174392719_1491204439457_log.csv`, or pass another path with `--data` / `PAYSIM_CSV`.
 - Do not commit `kaggle.json`, downloaded CSVs, model files, or real transaction data. The pipeline never downloads data and never creates a fallback dataset.
-- This is a research prototype, not a production authorization or customer-decisioning system. Thresholds, calibration, drift, privacy, access control, and human review require a separate risk/compliance process.
+- This is a serious research/engineering reference system, not an automatically approved payment authorization service. Production deployment still requires calibration governance, human review, privacy controls, access control, rate limiting, rollback, drift response, and risk/compliance approval.
 
 ## Quick start
 
@@ -40,15 +40,39 @@ predictions = predict_with_artifacts(frame, "artifacts")
 
 `load_artifacts` checks the artifact version, exact feature order, persisted feature state, threshold, and all three model files before returning them. This is a local library contract, not an authenticated HTTP API.
 
+## Production scoring API
+
+The optional `api.py` layer provides bounded single and batch scoring around the same artifact contract:
+
+```bash
+python -m pip install -r requirements-dev.txt
+FRAUD_ARTIFACT_DIR=artifacts python api.py
+```
+
+Endpoints are `/healthz`, `/readyz`, `/v1/metadata`, `/v1/score`, and `/v1/score:batch`. Batches are limited to 1,000 rows, invalid requests are rejected, and the service returns `503` until a valid artifact bundle is loaded. Authentication and network exposure belong to the deployment platform.
+
+A non-root Docker image is included:
+
+```bash
+docker build -t fraud-scoring .
+docker run --rm -p 8000:8000 -v "$PWD/artifacts:/app/artifacts:ro" fraud-scoring
+```
+
+## Monitoring
+
+`monitoring.py` provides data-quality counters and Population Stability Index (PSI) drift reports. The default status thresholds are 0.10 for warning and 0.25 for critical. Monitoring reports risk; it never silently repairs rows, changes the threshold, or retrains the model.
+
 ## Methodology
 
 1. Validate the required PaySim schema and non-empty, two-class labels.
 2. Sort by `step` and split into approximately **60% chronological train / 20% validation / 20% final test** using whole `step` groups. No random split is used, and rows from one time step cannot cross a boundary.
-3. Fit amount quantiles, user aggregates, and destination popularity on training data only. Training user history uses prior rows only; validation/test use frozen training-period aggregates.
+3. Fit amount quantiles, user aggregates, and destination popularity on training data only. Training history starts empty and updates after each row; validation/test start from frozen training state and update only with already observed rows.
 4. Use only pre-decision balance fields (`oldbalanceOrg`, `oldbalanceDest`) when they are available at authorization time. Post-event balances (`newbalanceOrig`, `newbalanceDest`) and `isFlaggedFraud` are excluded from the early decision model because they are unavailable before execution or can act as target proxies.
 5. Downsample negatives only in the training period. Validation and final test retain their natural class distribution.
-6. Train seeded XGBoost, LightGBM, and CatBoost models with single-threaded inference settings for more stable reruns, then combine them with weights 0.3/0.3/0.4.
-7. Select the operating threshold on validation and report it once on the untouched final test. Report ROC-AUC, average precision, precision, and recall; accuracy is intentionally not used as the primary fraud metric.
+6. Train regularized XGBoost, LightGBM, and CatBoost models with class weighting, subsampling, deterministic seeds, and single-threaded settings, then combine probabilities with weights 0.3/0.3/0.4.
+7. Select the operating threshold on validation using an explicit false-negative/false-positive cost policy and report it once on the untouched final test. Report ROC-AUC, average precision, precision, recall, Brier score, and confusion counts; accuracy is intentionally not used as the primary fraud metric.
+
+The artifact also records a data fingerprint, split boundaries, feature-engineering version, threshold policy, row counts, and SHA-256 hashes for every serialized model. Loading rejects missing, incompatible, or tampered artifacts.
 
 The notebook is an executable walkthrough of these functions. It contains no stored outputs, credentials, Colab upload calls, shell magics, or local absolute paths. It stops at data loading if the CSV is absent.
 
@@ -61,11 +85,14 @@ python -m compileall -q fraud_detection.py tests
 pytest -q
 ```
 
-The tests cover missing-data/schema and numeric-domain failures, whole-step chronological boundaries, train-only feature state and label alignment, fixed feature ordering, metric and sampling contracts, artifact metadata compatibility, and validation-only threshold selection. They do not claim a full model run without the real dataset and model dependencies.
+The tests cover missing-data/schema and numeric-domain failures, whole-step chronological boundaries, prior-only temporal history, fixed feature ordering, metric and sampling contracts, cost-sensitive threshold selection, artifact metadata compatibility, drift monitoring, and API health/readiness/input contracts. They do not claim a full model run without the real dataset and model dependencies.
 
 ## Repository layout
 
-- `fraud_detection.py` — validation, leakage-aware feature engineering, optional training/evaluation CLI.
+- `fraud_detection.py` — validation, temporal feature engineering, cost-sensitive ensemble training/evaluation, artifact lineage, and CLI.
+- `monitoring.py` — data-quality and PSI drift monitoring.
+- `api.py` — optional FastAPI scoring service.
+- `Dockerfile` — non-root API container with healthcheck.
 - `Financial_Fraud_Detection_System.ipynb` — cleaned, output-free walkthrough.
 - `tests/` — lightweight tests that do not download or invent a training dataset for results.
 - `Data.txt` — upstream dataset URL only.

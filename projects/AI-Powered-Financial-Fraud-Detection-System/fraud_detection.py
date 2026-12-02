@@ -8,6 +8,7 @@ optional and imports the heavyweight model libraries only when requested.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass
@@ -18,7 +19,8 @@ import numpy as np
 import pandas as pd
 
 RANDOM_SEED = 42
-ARTIFACT_VERSION = 1
+ARTIFACT_VERSION = 2
+FEATURE_ENGINEERING_VERSION = "temporal-prior-only-v2"
 DEFAULT_DATA_PATH = Path("data/PS_20174392719_1491204439457_log.csv")
 REQUIRED_COLUMNS = {
     "step",
@@ -28,19 +30,14 @@ REQUIRED_COLUMNS = {
     "nameDest",
     "isFraud",
 }
-# These columns are observed before authorization and are safe for the early
-# decision model when the upstream system exposes them at scoring time.
-PRE_DECISION_BALANCE_COLUMNS = {
-    "oldbalanceOrg",
-    "oldbalanceDest",
-}
-# Post-transaction balances and rule flags are intentionally excluded from the
-# early decision model: they are either unavailable at decision time or act as
-# a target proxy. They may be used by a separate post-event investigation job.
-POST_EVENT_COLUMNS = {
-    "newbalanceOrig",
-    "newbalanceDest",
+PRE_DECISION_BALANCE_COLUMNS = {"oldbalanceOrg", "oldbalanceDest"}
+POST_EVENT_COLUMNS = {"newbalanceOrig", "newbalanceDest", "isFlaggedFraud"}
+DROP_COLUMNS = {
     "isFlaggedFraud",
+    "oldbalanceOrg",
+    "newbalanceOrig",
+    "oldbalanceDest",
+    "newbalanceDest",
 }
 FEATURE_COLUMNS = [
     "amount",
@@ -67,6 +64,9 @@ FEATURE_COLUMNS = [
     "amount_to_dest_balance",
     "orig_balance_zero",
     "dest_balance_zero",
+    "time_since_user_tx",
+    "user_tx_velocity",
+    "amount_vs_last_abs",
 ]
 ALLOWED_TYPES = {"CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"}
 NUMERIC_COLUMNS = ("step", "amount", "isFraud")
@@ -82,6 +82,7 @@ class FeatureState:
     user_avg_amount: dict[str, float]
     last_amount: dict[str, float]
     user_tx_count: dict[str, int]
+    user_last_step: dict[str, int]
     dest_popularity: dict[str, int]
 
 
@@ -202,6 +203,10 @@ def fit_feature_state(train_frame: pd.DataFrame) -> FeatureState:
             str(k): float(v) for k, v in user_groups["amount"].last().items()
         },
         user_tx_count={str(k): int(v) for k, v in user_groups.size().items()},
+        user_last_step={
+            str(k): int(v)
+            for k, v in ordered.groupby("nameOrig", sort=False)["step"].max().items()
+        },
         dest_popularity={
             str(k): int(v) for k, v in train_frame["nameDest"].value_counts().items()
         },
@@ -258,20 +263,91 @@ def transform_features(
     source["type_TRANSFER"] = (source["type"] == "TRANSFER").astype(np.int8)
     source["type_CASH_OUT"] = (source["type"] == "CASH_OUT").astype(np.int8)
     source["high_transfer_risk"] = source["type_TRANSFER"] * source["is_high_amount"]
-    # Balance fields are optional because some upstream scoring systems do not
-    # expose them. Only pre-decision balances are used; post-event balances and
-    # isFlaggedFraud are deliberately ignored even when present in the frame.
     source["orig_balance_before"] = source.get("oldbalanceOrg", 0.0)
     source["dest_balance_before"] = source.get("oldbalanceDest", 0.0)
-    source["amount_to_orig_balance"] = source["amount"] / (
-        source["orig_balance_before"] + 1e-6
-    )
-    source["amount_to_dest_balance"] = source["amount"] / (
-        source["dest_balance_before"] + 1e-6
-    )
+    source["amount_to_orig_balance"] = source["amount"] / (source["orig_balance_before"] + 1e-6)
+    source["amount_to_dest_balance"] = source["amount"] / (source["dest_balance_before"] + 1e-6)
     source["orig_balance_zero"] = (source["orig_balance_before"] <= 0).astype(np.int8)
     source["dest_balance_zero"] = (source["dest_balance_before"] <= 0).astype(np.int8)
+    source["time_since_user_tx"] = (
+        source["step"] - source["nameOrig"].map(state.user_last_step).fillna(source["step"])
+    ).clip(lower=0)
+    source["user_tx_velocity"] = source["user_tx_count"] / (source["step"] + 1.0)
+    source["amount_vs_last_abs"] = (source["amount"] - source["last_amount"]).abs()
     return source[FEATURE_COLUMNS].replace([np.inf, -np.inf], np.nan).fillna(0).astype(np.float32)
+
+
+def transform_temporal_features(
+    frame: pd.DataFrame,
+    state: FeatureState,
+    *,
+    include_training_history: bool = False,
+) -> pd.DataFrame:
+    """Build features with online, prior-only user history.
+
+    Rows are scored in chronological order. For validation/test, the history starts
+    from the frozen training state and is updated only after each observed row. For
+    training, ``include_training_history=True`` starts from an empty history and
+    therefore never uses the current row or a future row to construct its features.
+    """
+    source = _validated_frame(frame, context="Frame", require_both_classes=False)
+    ordered = source.sort_values("step", kind="mergesort")
+    counts = {} if include_training_history else dict(state.user_tx_count)
+    averages = {} if include_training_history else dict(state.user_avg_amount)
+    last_amounts = {} if include_training_history else dict(state.last_amount)
+    last_steps = {} if include_training_history else dict(state.user_last_step)
+    destination_counts = {} if include_training_history else dict(state.dest_popularity)
+    rows: list[dict[str, float]] = []
+    for index, row in ordered.iterrows():
+        origin = str(row["nameOrig"])
+        destination = str(row["nameDest"])
+        step = int(row["step"])
+        amount = float(row["amount"])
+        user_count = int(counts.get(origin, 0))
+        user_average = float(averages.get(origin, 0.0))
+        previous_amount = float(last_amounts.get(origin, 0.0))
+        previous_step = int(last_steps.get(origin, step))
+        destination_count = int(destination_counts.get(destination, 0))
+        hour = step % 24
+        record = {
+            "amount": amount,
+            "amount_log": float(np.log1p(amount)),
+            "hour": hour,
+            "is_night": int(hour < 6),
+            "is_high_amount": int(amount > state.amount_95),
+            "is_very_high_amount": int(amount > state.amount_99),
+            "dest_is_merchant": int(destination.startswith("M")),
+            "user_tx_count": user_count,
+            "user_avg_amount": user_average,
+            "last_amount": previous_amount,
+            "amount_vs_avg": amount - user_average,
+            "amount_ratio_avg": amount / (user_average + 1e-6),
+            "amount_ratio_last": amount / (previous_amount + 1e-6),
+            "dest_popularity": destination_count,
+            "is_new_destination": int(destination_count == 0),
+            "type_TRANSFER": int(row["type"] == "TRANSFER"),
+            "type_CASH_OUT": int(row["type"] == "CASH_OUT"),
+            "high_transfer_risk": int(row["type"] == "TRANSFER") * int(amount > state.amount_95),
+            "orig_balance_before": float(row.get("oldbalanceOrg", 0.0)),
+            "dest_balance_before": float(row.get("oldbalanceDest", 0.0)),
+            "time_since_user_tx": max(0, step - previous_step) if user_count else 0,
+            "user_tx_velocity": user_count / (step + 1.0),
+            "amount_vs_last_abs": abs(amount - previous_amount),
+        }
+        record["amount_to_orig_balance"] = amount / (record["orig_balance_before"] + 1e-6)
+        record["amount_to_dest_balance"] = amount / (record["dest_balance_before"] + 1e-6)
+        record["orig_balance_zero"] = int(record["orig_balance_before"] <= 0)
+        record["dest_balance_zero"] = int(record["dest_balance_before"] <= 0)
+        record["_index"] = index
+        rows.append(record)
+        new_count = user_count + 1
+        counts[origin] = new_count
+        averages[origin] = (user_average * user_count + amount) / new_count
+        last_amounts[origin] = amount
+        last_steps[origin] = step
+        destination_counts[destination] = destination_count + 1
+    result = pd.DataFrame(rows).set_index("_index").reindex(source.index)
+    return result[FEATURE_COLUMNS].replace([np.inf, -np.inf], np.nan).fillna(0).astype(np.float32)
 
 
 def sample_training_data(
@@ -326,6 +402,44 @@ def select_threshold(y_validation: pd.Series, probabilities: np.ndarray) -> floa
     return float(thresholds[int(np.nanargmax(f1))])
 
 
+def select_cost_sensitive_threshold(
+    y_validation: pd.Series,
+    probabilities: np.ndarray,
+    *,
+    false_negative_cost: float = 10.0,
+    false_positive_cost: float = 1.0,
+) -> float:
+    """Select a threshold using an explicit fraud-review cost model.
+
+    The threshold is selected on validation only. Costs are intentionally explicit
+    and persisted in metadata so a future run cannot silently change the operating
+    policy while keeping the same model artifact.
+    """
+    y_validation = pd.to_numeric(y_validation, errors="coerce")
+    probabilities = np.asarray(probabilities, dtype=float)
+    if false_negative_cost <= 0 or false_positive_cost <= 0:
+        raise ValueError("false_negative_cost and false_positive_cost must be positive")
+    if len(y_validation) != len(probabilities) or len(y_validation) == 0:
+        raise ValueError("Validation labels and probabilities must have the same non-zero length")
+    if y_validation.nunique() < 2 or y_validation.isna().any():
+        raise ValueError("Validation labels must contain both fraud and non-fraud classes")
+    if not np.isfinite(probabilities).all() or ((probabilities < 0) | (probabilities > 1)).any():
+        raise ValueError("Validation probabilities must be finite values in [0, 1]")
+    candidates = np.unique(np.concatenate(([0.0, 0.5, 1.0], probabilities)))
+    best_threshold = 0.5
+    best_cost = float("inf")
+    values = y_validation.to_numpy(dtype=np.int8)
+    for threshold in candidates:
+        predictions = (probabilities >= threshold).astype(np.int8)
+        false_negatives = int(((values == 1) & (predictions == 0)).sum())
+        false_positives = int(((values == 0) & (predictions == 1)).sum())
+        cost = false_negative_cost * false_negatives + false_positive_cost * false_positives
+        if cost < best_cost or (cost == best_cost and threshold > best_threshold):
+            best_cost = cost
+            best_threshold = float(threshold)
+    return best_threshold
+
+
 def evaluate_probabilities(
     y_true: pd.Series,
     probabilities: np.ndarray,
@@ -335,6 +449,7 @@ def evaluate_probabilities(
 
     from sklearn.metrics import (
         average_precision_score,
+        brier_score_loss,
         precision_score,
         recall_score,
         roc_auc_score,
@@ -353,13 +468,30 @@ def evaluate_probabilities(
     if not np.isfinite(threshold) or not 0 <= threshold <= 1:
         raise ValueError("threshold must be a finite value in [0, 1]")
     predictions = (probabilities >= threshold).astype(int)
+    true_values = y_true.to_numpy(dtype=np.int8)
+    true_positives = int(((true_values == 1) & (predictions == 1)).sum())
+    false_positives = int(((true_values == 0) & (predictions == 1)).sum())
+    false_negatives = int(((true_values == 1) & (predictions == 0)).sum())
+    true_negatives = int(((true_values == 0) & (predictions == 0)).sum())
     return {
         "roc_auc": float(roc_auc_score(y_true, probabilities)),
         "average_precision": float(average_precision_score(y_true, probabilities)),
         "precision": float(precision_score(y_true, predictions, zero_division=0)),
         "recall": float(recall_score(y_true, predictions, zero_division=0)),
+        "brier_score": float(brier_score_loss(y_true, probabilities)),
+        "true_positives": true_positives,
+        "false_positives": false_positives,
+        "false_negatives": false_negatives,
+        "true_negatives": true_negatives,
         "threshold": float(threshold),
     }
+
+
+def frame_fingerprint(frame: pd.DataFrame) -> str:
+    """Hash normalized row content for dataset/artifact lineage."""
+    normalized = frame.sort_index(axis=1).sort_values(list(frame.columns), kind="mergesort")
+    payload = normalized.to_csv(index=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def train_ensemble(
@@ -383,34 +515,44 @@ def train_ensemble(
     weight = negatives / positives
     return {
         "xgb": XGBClassifier(
-            n_estimators=300,
-            max_depth=4,
-            learning_rate=0.05,
-            subsample=0.7,
-            colsample_bytree=0.7,
+            n_estimators=700,
+            max_depth=7,
+            min_child_weight=3,
+            learning_rate=0.035,
+            subsample=0.85,
+            colsample_bytree=0.85,
             scale_pos_weight=weight,
-            reg_alpha=1,
-            reg_lambda=2,
+            reg_alpha=0.5,
+            reg_lambda=5,
+            gamma=0.1,
             eval_metric="auc",
+            tree_method="hist",
             random_state=random_seed,
             n_jobs=1,
         ).fit(x_train, y_train),
         "lgb": LGBMClassifier(
-            n_estimators=300,
-            learning_rate=0.05,
-            num_leaves=20,
-            subsample=0.7,
-            colsample_bytree=0.7,
+            n_estimators=700,
+            learning_rate=0.035,
+            num_leaves=63,
+            max_depth=-1,
+            min_child_samples=80,
+            subsample=0.85,
+            colsample_bytree=0.85,
             scale_pos_weight=weight,
+            reg_alpha=0.5,
+            reg_lambda=5,
             random_state=random_seed,
             n_jobs=1,
             verbosity=-1,
         ).fit(x_train, y_train),
         "cat": CatBoostClassifier(
-            iterations=300,
-            depth=5,
-            learning_rate=0.05,
+            iterations=700,
+            depth=7,
+            learning_rate=0.035,
+            l2_leaf_reg=6,
+            random_strength=0.5,
             loss_function="Logloss",
+            eval_metric="AUC",
             auto_class_weights="Balanced",
             verbose=False,
             random_seed=random_seed,
@@ -457,6 +599,7 @@ def _feature_state_from_metadata(metadata: dict[str, Any]) -> FeatureState:
             user_avg_amount={str(k): float(v) for k, v in raw["user_avg_amount"].items()},
             last_amount={str(k): float(v) for k, v in raw["last_amount"].items()},
             user_tx_count={str(k): int(v) for k, v in raw["user_tx_count"].items()},
+            user_last_step={str(k): int(v) for k, v in raw.get("user_last_step", {}).items()},
             dest_popularity={str(k): int(v) for k, v in raw["dest_popularity"].items()},
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -508,6 +651,11 @@ def load_artifacts(output_dir: str | os.PathLike[str]) -> tuple[dict[str, Any], 
             raise ValueError(f"Could not load artifact model {name}: {model_path}") from exc
         if not hasattr(model, "predict_proba"):
             raise ValueError(f"Artifact model {name} does not implement predict_proba")
+        expected_hash = metadata.get("model_hashes", {}).get(name)
+        if expected_hash:
+            actual_hash = hashlib.sha256(model_path.read_bytes()).hexdigest()
+            if actual_hash != expected_hash:
+                raise ValueError(f"Artifact model {name} failed integrity check")
         models[name] = model
     return models, metadata
 
@@ -520,7 +668,7 @@ def predict_with_artifacts(
 
     models, metadata = load_artifacts(output_dir)
     state = _feature_state_from_metadata(metadata)
-    features = transform_features(frame, state)
+    features = transform_temporal_features(frame, state)
     probabilities = ensemble_probability(models, features)
     threshold = float(metadata["test_metrics"]["threshold"])
     return pd.DataFrame(
@@ -537,6 +685,9 @@ def run_training(
     output_dir: str | os.PathLike[str],
     *,
     random_seed: int = RANDOM_SEED,
+    negative_fraction: float = 1.0,
+    false_negative_cost: float = 10.0,
+    false_positive_cost: float = 1.0,
 ) -> dict[str, Any]:
     """Run the complete leakage-aware workflow and save models/metadata locally."""
 
@@ -545,33 +696,70 @@ def run_training(
     frame = load_paysim(data_path)
     train, validation, test = chronological_split(frame)
     state = fit_feature_state(train)
-    x_train_full = transform_features(train, state, training_period=True)
-    x_validation = transform_features(validation, state)
-    x_test = transform_features(test, state)
+    x_train_full = transform_temporal_features(train, state, include_training_history=True)
+    validation_and_test = pd.concat([validation, test], axis=0)
+    validation_and_test_features = transform_temporal_features(validation_and_test, state)
+    x_validation = validation_and_test_features.loc[validation.index]
+    x_test = validation_and_test_features.loc[test.index]
     y_train = train["isFraud"].astype(int)
     y_validation = validation["isFraud"].astype(int)
     y_test = test["isFraud"].astype(int)
     x_train, y_train_sampled = sample_training_data(
-        x_train_full, y_train, random_seed=random_seed
+        x_train_full,
+        y_train,
+        non_fraud_fraction=negative_fraction,
+        random_seed=random_seed,
     )
     models = train_ensemble(x_train, y_train_sampled, random_seed=random_seed)
     validation_probability = ensemble_probability(models, x_validation)
-    threshold = select_threshold(y_validation, validation_probability)
+    threshold = select_cost_sensitive_threshold(
+        y_validation,
+        validation_probability,
+        false_negative_cost=false_negative_cost,
+        false_positive_cost=false_positive_cost,
+    )
     test_probability = ensemble_probability(models, x_test)
     metrics = evaluate_probabilities(y_test, test_probability, threshold)
+    validation_metrics = evaluate_probabilities(y_validation, validation_probability, threshold)
 
     output_dir = Path(output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
     for name, model in models.items():
         joblib.dump(model, output_dir / f"{name}.joblib")
+    model_hashes = {
+        name: hashlib.sha256((output_dir / f"{name}.joblib").read_bytes()).hexdigest()
+        for name in models
+    }
     (output_dir / "metadata.json").write_text(
         json.dumps(
             {
                 "artifact_version": ARTIFACT_VERSION,
                 "model_names": ["xgb", "lgb", "cat"],
                 "feature_columns": FEATURE_COLUMNS,
+                "feature_engineering_version": FEATURE_ENGINEERING_VERSION,
                 "feature_state": asdict(state),
                 "threshold_selected_on": "validation",
+                "threshold_policy": {
+                    "name": "cost_sensitive",
+                    "false_negative_cost": false_negative_cost,
+                    "false_positive_cost": false_positive_cost,
+                },
+                "data_fingerprint": frame_fingerprint(frame),
+                "split_steps": {
+                    "train": [int(train["step"].min()), int(train["step"].max())],
+                    "validation": [int(validation["step"].min()), int(validation["step"].max())],
+                    "test": [int(test["step"].min()), int(test["step"].max())],
+                },
+                "row_counts": {
+                    "all": len(frame),
+                    "train": len(train),
+                    "validation": len(validation),
+                    "test": len(test),
+                    "train_after_sampling": len(x_train),
+                },
+                "negative_fraction": negative_fraction,
+                "model_hashes": model_hashes,
+                "validation_metrics": validation_metrics,
                 "test_metrics": metrics,
                 "random_seed": random_seed,
             },

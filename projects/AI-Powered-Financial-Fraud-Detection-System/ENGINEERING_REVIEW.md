@@ -84,3 +84,40 @@ The implementation is now centered on `fraud_detection.py`. It validates real in
 - The full six-million-row training, real artifact reload, memory/latency behavior, and final test metrics remain unverified until the user supplies PaySim data and installs the core dependencies.
 - The prior exposed Kaggle credential remains in Git history and must be revoked/rotated; history rewriting was intentionally not performed.
 - `predict_with_artifacts` is a local library helper, not an authenticated/rate-limited production API. Production use still needs access control, safe transport, monitoring/drift policy, calibration review, and operational rollback/versioning.
+
+## Enterprise hardening review — 2026-12-02
+
+### Scope
+
+This revision upgrades the leakage-aware reference pipeline into an enterprise-style fraud-scoring component without claiming unrun PaySim performance. The review covered the Python module, API, monitoring layer, tests, dependencies, and GitHub Actions.
+
+### Changes
+
+- Added prior-only online temporal features for user history, velocity, time-since-previous-transaction, and amount change.
+- Replaced validation threshold selection with an explicit cost-sensitive policy and persisted the policy in metadata.
+- Strengthened XGBoost, LightGBM, and CatBoost configurations with conservative learning rates, regularization, subsampling, class imbalance handling, and deterministic seeds.
+- Added Brier score and confusion counts to evaluation output.
+- Added normalized input data fingerprint, split boundaries, feature-engineering version, row counts, and SHA-256 model hashes.
+- Added model-file integrity verification during artifact loading.
+- Added a bounded FastAPI scoring API with health/readiness, metadata, single-row scoring, batch limits, and safe errors.
+- Added data-quality and PSI drift reports; monitoring never silently repairs data or changes model policy.
+- Added temporal, threshold, inference-contract, drift, API, and data-quality regression tests.
+- Updated CI to install API testing dependencies and run coverage with a 70% gate.
+
+### Validation evidence
+
+- `pytest -q --cov=. --cov-report=term-missing --cov-fail-under=70`: **20 passed**, **73.31% coverage**.
+- `ruff check fraud_detection.py monitoring.py api.py tests`: passed.
+- `python -m compileall -q fraud_detection.py monitoring.py api.py tests`: passed.
+- API tests cover health, readiness, no-artifact behavior, and request validation.
+- Temporal tests cover prior-only history and batch updates without future peeking.
+- Drift tests cover PSI and missing-feature reporting.
+
+### Deliberate limitations
+
+- No real PaySim CSV or trained model artifact is present in the repository.
+- Full six-million-row training, memory, latency, calibration, and final temporal-test metrics remain unrun until the real dataset is supplied in an appropriate environment.
+- A non-root Dockerfile was added, but an actual image build was not run in this sandbox; the API still requires external authentication, TLS, rate limits, and observability.
+- PaySim is simulated data; even a strong score on it is not evidence of production bank performance.
+- Threshold costs are an explicit default policy, not a universal business decision.
+- The historical Kaggle credential finding remains a security action item: rotate/revoke and scrub history if it was ever valid.
