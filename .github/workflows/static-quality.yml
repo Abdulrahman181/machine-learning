@@ -60,5 +60,7 @@ jobs:
       - name: Run fraud detection contract tests
         working-directory: projects/AI-Powered-Financial-Fraud-Detection-System
         run: |
-          pytest -q
-          ruff check fraud_detection.py tests
+          python -m pip install --disable-pip-version-check -q \
+            'fastapi>=0.110,<1' 'uvicorn>=0.29,<1' 'httpx2>=2,<3' 'pytest-cov>=4,<7'
+          pytest -q --cov=. --cov-report=term-missing --cov-fail-under=70
+          ruff check fraud_detection.py monitoring.py api.py tests
