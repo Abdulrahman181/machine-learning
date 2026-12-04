@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-NOTEBOOK = Path(__file__).with_name("Chronical_kidney_disease.ipynb")
+NOTEBOOK = Path(__file__).with_name("Chronic_kidney_disease.ipynb")
 
 
 def main() -> int:

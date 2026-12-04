@@ -38,7 +38,7 @@ No CSV, description file, or other dataset was present under the repository at r
 
 ## Validation performed
 
-- `python3 -m json.tool Chronical_kidney_disease.ipynb` — passed.
+- `python3 -m json.tool Chronic_kidney_disease.ipynb` — passed.
 - `python validate_notebook.py` — passed after the rewrite (AST parse, no outputs/counts, required safeguards, and forbidden-pattern checks).
 - Ruff was run against the original extracted notebook code and reported 42 issues, including repeated imports, unused expressions, and import redefinitions. Ruff now reports `All checks passed!` for the rewritten notebook source.
 - A full data-dependent training/metric run was not performed because the dataset is absent. This report intentionally contains no invented metric values.
