@@ -24,7 +24,7 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 export CKD_DATA_DIR=/absolute/path/to/data
-jupyter lab Chronical_kidney_disease.ipynb
+jupyter lab Chronic_kidney_disease.ipynb
 ```
 
 Run cells from top to bottom. A fitted pipeline is written only when the training cells are run, to `artifacts/kidney_model.joblib` by default. Override it with `CKD_MODEL_PATH` if needed. The artifact is ignored by Git.
