@@ -13,9 +13,11 @@ from fraud_detection import (
     fit_feature_state,
     load_artifacts,
     load_paysim,
+    new_feature_history,
     sample_training_data,
     select_threshold,
     transform_features,
+    transform_temporal_features,
 )
 
 REQUIRED = {
@@ -112,6 +114,19 @@ def test_negative_pre_decision_balance_is_rejected() -> None:
     frame["oldbalanceOrg"] = [-1.0] + [0.0] * (len(frame) - 1)
     with pytest.raises(ValueError, match="oldbalanceOrg must contain non-negative"):
         chronological_split(frame)
+
+
+def test_temporal_history_updates_across_scoring_batches() -> None:
+    frame = tiny_frame()
+    state = fit_feature_state(frame)
+    history = new_feature_history(state)
+    first = frame.iloc[[0]].copy()
+    second = frame.iloc[[1]].copy()
+    first_features = transform_temporal_features(first, state, history=history)
+    second_features = transform_temporal_features(second, state, history=history)
+    assert first_features["user_tx_count"].iloc[0] == state.user_tx_count["C1"]
+    assert second_features["user_tx_count"].iloc[0] == state.user_tx_count["C1"] + 1
+    assert second_features["last_amount"].iloc[0] == first["amount"].iloc[0]
 
 
 def test_threshold_selection_returns_probability_cutoff() -> None:

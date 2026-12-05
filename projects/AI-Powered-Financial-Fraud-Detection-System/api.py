@@ -4,10 +4,16 @@ Authentication and network policy belong to the deployment platform; this layer
 keeps request validation, bounded batch size, and safe error messages in code.
 """
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fraud_detection import load_artifacts, predict_with_artifacts
+from fraud_detection import (
+    _feature_state_from_metadata,
+    load_artifacts,
+    new_feature_history,
+    predict_loaded_artifacts,
+)
 
 
 def create_app(artifact_dir: str | Path = "artifacts"):
@@ -20,17 +26,26 @@ def create_app(artifact_dir: str | Path = "artifacts"):
         amount: float = Field(ge=0)
         nameOrig: str = Field(min_length=1)
         nameDest: str = Field(min_length=1)
+        oldbalanceOrg: float = Field(ge=0)
+        oldbalanceDest: float = Field(ge=0)
 
     class BatchRequest(BaseModel):
         transactions: list[Transaction] = Field(min_length=1, max_length=1000)
 
     directory = Path(artifact_dir).expanduser()
-    state: dict[str, object] = {"models": None, "metadata": None}
+    state: dict[str, object] = {
+        "models": None,
+        "metadata": None,
+        "history": None,
+        "lock": threading.Lock(),
+    }
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if (directory / "metadata.json").exists():
             state["models"], state["metadata"] = load_artifacts(directory)
+            feature_state = _feature_state_from_metadata(state["metadata"])
+            state["history"] = new_feature_history(feature_state)
         yield
 
     app = FastAPI(title="Financial Fraud Scoring API", version="2.0", lifespan=lifespan)
@@ -67,7 +82,13 @@ def create_app(artifact_dir: str | Path = "artifacts"):
 
             frame = pd.DataFrame([frame])
             frame["isFraud"] = 0
-            output = predict_with_artifacts(frame, directory)
+            with state["lock"]:
+                output = predict_loaded_artifacts(
+                    frame,
+                    state["models"],
+                    state["metadata"],
+                    history=state["history"],
+                )
             return output.iloc[0].to_dict()
         except (TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail="transaction failed model input validation") from exc
@@ -82,7 +103,13 @@ def create_app(artifact_dir: str | Path = "artifacts"):
             rows = [item.model_dump() if hasattr(item, "model_dump") else item.dict() for item in request.transactions]
             frame = pd.DataFrame(rows)
             frame["isFraud"] = 0
-            output = predict_with_artifacts(frame, directory)
+            with state["lock"]:
+                output = predict_loaded_artifacts(
+                    frame,
+                    state["models"],
+                    state["metadata"],
+                    history=state["history"],
+                )
             return {"count": len(output), "predictions": output.to_dict(orient="records")}
         except (TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail="batch failed model input validation") from exc

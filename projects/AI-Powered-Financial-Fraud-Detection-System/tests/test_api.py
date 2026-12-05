@@ -20,6 +20,8 @@ def test_score_requires_loaded_artifact(tmp_path):
         "amount": 100.0,
         "nameOrig": "C1",
         "nameDest": "C2",
+        "oldbalanceOrg": 100.0,
+        "oldbalanceDest": 0.0,
     }
     with TestClient(create_app(tmp_path / "missing")) as client:
         response = client.post("/v1/score", json=payload)
@@ -33,6 +35,8 @@ def test_request_schema_rejects_invalid_amount(tmp_path):
         "amount": -1,
         "nameOrig": "C1",
         "nameDest": "C2",
+        "oldbalanceOrg": 100.0,
+        "oldbalanceDest": 0.0,
     }
     with TestClient(create_app(tmp_path / "missing")) as client:
         response = client.post("/v1/score", json=payload)
