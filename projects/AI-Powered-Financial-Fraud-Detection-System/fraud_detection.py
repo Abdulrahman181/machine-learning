@@ -282,6 +282,7 @@ def transform_temporal_features(
     state: FeatureState,
     *,
     include_training_history: bool = False,
+    history: dict[str, dict[str, Any]] | None = None,
 ) -> pd.DataFrame:
     """Build features with online, prior-only user history.
 
@@ -292,11 +293,27 @@ def transform_temporal_features(
     """
     source = _validated_frame(frame, context="Frame", require_both_classes=False)
     ordered = source.sort_values("step", kind="mergesort")
-    counts = {} if include_training_history else dict(state.user_tx_count)
-    averages = {} if include_training_history else dict(state.user_avg_amount)
-    last_amounts = {} if include_training_history else dict(state.last_amount)
-    last_steps = {} if include_training_history else dict(state.user_last_step)
-    destination_counts = {} if include_training_history else dict(state.dest_popularity)
+    if history is not None and include_training_history:
+        raise ValueError("history cannot be combined with include_training_history")
+    if history is None:
+        history = {
+            "user_tx_count": {} if include_training_history else dict(state.user_tx_count),
+            "user_avg_amount": {} if include_training_history else dict(state.user_avg_amount),
+            "last_amount": {} if include_training_history else dict(state.last_amount),
+            "user_last_step": {} if include_training_history else dict(state.user_last_step),
+            "dest_popularity": {} if include_training_history else dict(state.dest_popularity),
+        }
+    required_history_keys = {
+        "user_tx_count", "user_avg_amount", "last_amount",
+        "user_last_step", "dest_popularity",
+    }
+    if set(history) != required_history_keys:
+        raise ValueError("history must contain the five feature-state mappings")
+    counts = history["user_tx_count"]
+    averages = history["user_avg_amount"]
+    last_amounts = history["last_amount"]
+    last_steps = history["user_last_step"]
+    destination_counts = history["dest_popularity"]
     rows: list[dict[str, float]] = []
     for index, row in ordered.iterrows():
         origin = str(row["nameOrig"])
@@ -610,6 +627,18 @@ def _feature_state_from_metadata(metadata: dict[str, Any]) -> FeatureState:
     return state
 
 
+def new_feature_history(state: FeatureState) -> dict[str, dict[str, Any]]:
+    """Create an isolated online history initialized from training aggregates."""
+
+    return {
+        "user_tx_count": dict(state.user_tx_count),
+        "user_avg_amount": dict(state.user_avg_amount),
+        "last_amount": dict(state.last_amount),
+        "user_last_step": dict(state.user_last_step),
+        "dest_popularity": dict(state.dest_popularity),
+    }
+
+
 def load_artifacts(output_dir: str | os.PathLike[str]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Load and validate the complete model bundle written by :func:`run_training`."""
 
@@ -645,17 +674,18 @@ def load_artifacts(output_dir: str | os.PathLike[str]) -> tuple[dict[str, Any], 
         model_path = directory / f"{name}.joblib"
         if not model_path.is_file():
             raise FileNotFoundError(f"Artifact model not found: {model_path}")
+        expected_hash = metadata.get("model_hashes", {}).get(name)
+        if not isinstance(expected_hash, str) or len(expected_hash) != 64:
+            raise ValueError(f"Artifact model {name} has no valid integrity digest")
+        actual_hash = hashlib.sha256(model_path.read_bytes()).hexdigest()
+        if actual_hash != expected_hash:
+            raise ValueError(f"Artifact model {name} failed integrity check")
         try:
             model = joblib.load(model_path)
         except (EOFError, ImportError, OSError, ValueError) as exc:
             raise ValueError(f"Could not load artifact model {name}: {model_path}") from exc
         if not hasattr(model, "predict_proba"):
             raise ValueError(f"Artifact model {name} does not implement predict_proba")
-        expected_hash = metadata.get("model_hashes", {}).get(name)
-        if expected_hash:
-            actual_hash = hashlib.sha256(model_path.read_bytes()).hexdigest()
-            if actual_hash != expected_hash:
-                raise ValueError(f"Artifact model {name} failed integrity check")
         models[name] = model
     return models, metadata
 
@@ -667,8 +697,20 @@ def predict_with_artifacts(
     """Score new rows with a complete, metadata-validated artifact bundle."""
 
     models, metadata = load_artifacts(output_dir)
+    return predict_loaded_artifacts(frame, models, metadata)
+
+
+def predict_loaded_artifacts(
+    frame: pd.DataFrame,
+    models: dict[str, Any],
+    metadata: dict[str, Any],
+    *,
+    history: dict[str, dict[str, Any]] | None = None,
+) -> pd.DataFrame:
+    """Score using an already validated bundle, optionally updating online history."""
+
     state = _feature_state_from_metadata(metadata)
-    features = transform_temporal_features(frame, state)
+    features = transform_temporal_features(frame, state, history=history)
     probabilities = ensemble_probability(models, features)
     threshold = float(metadata["test_metrics"]["threshold"])
     return pd.DataFrame(
@@ -685,7 +727,7 @@ def run_training(
     output_dir: str | os.PathLike[str],
     *,
     random_seed: int = RANDOM_SEED,
-    negative_fraction: float = 1.0,
+    negative_fraction: float = 0.05,
     false_negative_cost: float = 10.0,
     false_positive_cost: float = 1.0,
 ) -> dict[str, Any]:

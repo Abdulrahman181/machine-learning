@@ -38,7 +38,7 @@ predictions = predict_with_artifacts(frame, "artifacts")
 # columns: probability, isFraud
 ```
 
-`load_artifacts` checks the artifact version, exact feature order, persisted feature state, threshold, and all three model files before returning them. This is a local library contract, not an authenticated HTTP API.
+`load_artifacts` checks the artifact version, exact feature order, persisted feature state, threshold, required SHA-256 digests, and all three model files before deserializing them. This is a local library contract, not an authenticated HTTP API.
 
 ## Production scoring API
 
@@ -49,7 +49,7 @@ python -m pip install -r requirements-dev.txt
 FRAUD_ARTIFACT_DIR=artifacts python api.py
 ```
 
-Endpoints are `/healthz`, `/readyz`, `/v1/metadata`, `/v1/score`, and `/v1/score:batch`. Batches are limited to 1,000 rows, invalid requests are rejected, and the service returns `503` until a valid artifact bundle is loaded. Authentication and network exposure belong to the deployment platform.
+Endpoints are `/healthz`, `/readyz`, `/v1/metadata`, `/v1/score`, and `/v1/score:batch`. Scoring requests must include the pre-decision fields `oldbalanceOrg` and `oldbalanceDest`; batches are limited to 1,000 rows. Models are loaded and integrity-checked once during application startup, while a locked online history is updated across requests. The service returns `503` until a valid artifact bundle is loaded. Authentication and network exposure belong to the deployment platform.
 
 A non-root Docker image is included:
 
