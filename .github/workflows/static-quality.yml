@@ -51,7 +51,7 @@ jobs:
           PY
       - name: Run self-contained portfolio tests
         run: |
-          python -m pip install --disable-pip-version-check -q numpy pandas openpyxl matplotlib seaborn pytest scikit-learn ruff
+          python -m pip install --disable-pip-version-check -q pytest ruff -r projects/E-commerce-Customers-Segmentation/requirements.txt
           mapfile -t suites < <(find projects -type f \( -name 'test_*.py' -o -name '*_test.py' \) -path '*/tests/*' -not -path '*/repair-agent/benchmarks/*' -not -path '*/AI-Powered-Financial-Fraud-Detection-System/tests/*' -printf '%h\n' | sort -u)
           if [ "${#suites[@]}" -eq 0 ]; then
             echo 'No non-fraud test files found under projects/**/tests' >&2
