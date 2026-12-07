@@ -5,6 +5,7 @@ keeps request validation, bounded batch size, and safe error messages in code.
 """
 import os
 import threading
+from collections import ChainMap
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -37,6 +38,7 @@ def create_app(artifact_dir: str | Path = "artifacts"):
         "models": None,
         "metadata": None,
         "history": None,
+        "latest_step": None,
         "lock": threading.Lock(),
     }
 
@@ -46,9 +48,26 @@ def create_app(artifact_dir: str | Path = "artifacts"):
             state["models"], state["metadata"] = load_artifacts(directory)
             feature_state = _feature_state_from_metadata(state["metadata"])
             state["history"] = new_feature_history(feature_state)
+            state["latest_step"] = max(feature_state.user_last_step.values(), default=None)
         yield
 
     app = FastAPI(title="Financial Fraud Scoring API", version="2.0", lifespan=lifespan)
+
+    def score_frame(frame):
+        with state["lock"]:
+            first_step = int(frame["step"].min())
+            latest_step = state["latest_step"]
+            if latest_step is not None and first_step < latest_step:
+                raise HTTPException(status_code=409, detail="transaction step precedes scoring history")
+
+            # Stage only changed keys so failed inference cannot advance the history.
+            history = state["history"]
+            staged = {name: ChainMap({}, values) for name, values in history.items()}
+            output = predict_loaded_artifacts(frame, state["models"], state["metadata"], history=staged)
+            for name, values in staged.items():
+                history[name].update(values.maps[0])
+            state["latest_step"] = int(frame["step"].max())
+            return output
 
     @app.get("/healthz")
     def healthz():
@@ -82,13 +101,7 @@ def create_app(artifact_dir: str | Path = "artifacts"):
 
             frame = pd.DataFrame([frame])
             frame["isFraud"] = 0
-            with state["lock"]:
-                output = predict_loaded_artifacts(
-                    frame,
-                    state["models"],
-                    state["metadata"],
-                    history=state["history"],
-                )
+            output = score_frame(frame)
             return output.iloc[0].to_dict()
         except (TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail="transaction failed model input validation") from exc
@@ -103,13 +116,7 @@ def create_app(artifact_dir: str | Path = "artifacts"):
             rows = [item.model_dump() if hasattr(item, "model_dump") else item.dict() for item in request.transactions]
             frame = pd.DataFrame(rows)
             frame["isFraud"] = 0
-            with state["lock"]:
-                output = predict_loaded_artifacts(
-                    frame,
-                    state["models"],
-                    state["metadata"],
-                    history=state["history"],
-                )
+            output = score_frame(frame)
             return {"count": len(output), "predictions": output.to_dict(orient="records")}
         except (TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail="batch failed model input validation") from exc
