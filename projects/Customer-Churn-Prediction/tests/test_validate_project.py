@@ -6,7 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK = REPO_ROOT / "Customer Churn prediction.ipynb"
 sys.path.insert(0, str(REPO_ROOT))
 
-import validate_project  # noqa: E402
+import validate_project
 
 
 def test_repository_notebook_passes_static_validation():

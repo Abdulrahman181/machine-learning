@@ -12,7 +12,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import store_sales_forecasting as pipeline  # noqa: E402
+import store_sales_forecasting as pipeline
 
 
 def main() -> int:

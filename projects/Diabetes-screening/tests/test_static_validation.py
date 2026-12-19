@@ -7,8 +7,12 @@ import json
 from pathlib import Path
 
 import pytest
-
-from diabetes_contracts import FEATURES, resolve_model_path, validate_model_contract, validate_prediction
+from diabetes_contracts import (
+    FEATURES,
+    resolve_model_path,
+    validate_model_contract,
+    validate_prediction,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 

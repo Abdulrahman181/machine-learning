@@ -13,7 +13,6 @@ import json
 import sys
 from pathlib import Path
 
-
 NOTEBOOK = Path(__file__).with_name("Parkinson.ipynb")
 
 

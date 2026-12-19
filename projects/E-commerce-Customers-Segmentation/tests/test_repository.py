@@ -7,9 +7,7 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
-
 from scripts.validate_notebook import validate_notebook
-
 
 REPO = Path(__file__).resolve().parents[1]
 NOTEBOOK = REPO / "E-commerce-Customers.ipynb"

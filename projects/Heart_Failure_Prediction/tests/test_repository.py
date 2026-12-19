@@ -3,7 +3,6 @@ from __future__ import annotations
 import unittest
 
 import pandas as pd
-
 from heart_failure_schema import REQUIRED_COLUMNS, validate_dataset
 from validate_repository import validate_notebook, validate_python_files
 

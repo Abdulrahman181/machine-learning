@@ -3,7 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.validate_notebook import NOTEBOOK, validate_all_notebooks, validate_notebook
+from scripts.validate_notebook import (
+    NOTEBOOK,
+    validate_all_notebooks,
+    validate_notebook,
+)
 
 
 class NotebookStaticValidationTest(unittest.TestCase):
