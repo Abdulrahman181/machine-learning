@@ -6,12 +6,10 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
-
 from lung_cancer import (
-    DataContractError,
     FEATURE_COLUMNS,
     TARGET_COLUMN,
+    DataContractError,
     load_artifact,
     normalize_columns,
     save_artifact,
@@ -19,6 +17,7 @@ from lung_cancer import (
     validate_dataset,
     validate_feature_values,
 )
+from sklearn.linear_model import LogisticRegression
 from validate_repo import NOTEBOOK, validate_notebook, validate_required_files
 
 

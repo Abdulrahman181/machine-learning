@@ -2,10 +2,9 @@ import numpy as np
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi.testclient import TestClient
-
 import api
 from api import create_app
+from fastapi.testclient import TestClient
 
 
 def test_health_and_not_ready_without_artifacts(tmp_path):

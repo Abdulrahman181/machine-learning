@@ -14,7 +14,6 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
-
 from diabetes_contracts import (
     FEATURES,
     resolve_model_path,

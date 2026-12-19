@@ -3,8 +3,6 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.ensemble import ExtraTreesClassifier
-
 from glass_quality import (
     ENGINEERED_INPUTS,
     create_features,
@@ -13,6 +11,7 @@ from glass_quality import (
     load_data,
     select_feature_columns,
 )
+from sklearn.ensemble import ExtraTreesClassifier
 
 
 def _frame(rows: int = 6) -> pd.DataFrame:

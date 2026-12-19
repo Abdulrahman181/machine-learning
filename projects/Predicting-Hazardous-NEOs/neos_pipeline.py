@@ -6,9 +6,9 @@ The repository intentionally does not include the Kaggle CSV.  Call
 
 from __future__ import annotations
 
-import os
 import math
 import numbers
+import os
 from pathlib import Path
 from typing import Any
 

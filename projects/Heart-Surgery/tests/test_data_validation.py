@@ -1,9 +1,7 @@
 import unittest
 
 import pandas as pd
-
 from data_validation import parse_year, prepare_data
-
 
 BASE_ROW = {
     "Region": "Capital District",

@@ -1,7 +1,6 @@
 import numpy as np
 import pandas as pd
 import pytest
-
 from fraud_detection import (
     FEATURE_COLUMNS,
     chronological_split,

@@ -4,7 +4,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-
 from fraud_detection import (
     ARTIFACT_VERSION,
     FEATURE_COLUMNS,

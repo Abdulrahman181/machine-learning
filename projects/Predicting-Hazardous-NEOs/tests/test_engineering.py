@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-
 from neos_pipeline import load_dataset, resolve_data_path, run_experiment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
